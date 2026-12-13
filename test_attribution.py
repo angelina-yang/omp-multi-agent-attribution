@@ -99,3 +99,55 @@ def test_9_6_revise_each_revision_has_own_provenance(store):
 
     assert "C" in head_ids and "B" not in head_ids   # new revision: C contributed
     assert "B" in old_ids and "C" not in old_ids     # old revision: B contributed
+
+
+def test_9_7_revision_alone_drops_contributed(store):
+    """r1 by {A, B}. r2 by A alone, no `collaborating_agents` on r2's session.
+    r2 provenance has no B entry. Default behavior: no auto-carry. The harness
+    did not name B on r2, so the system does not infer B is still a contributor.
+    Answers the carry-forward question raised on OMP #93 (Oliver Zahn, 2026-12-12):
+    symmetric with §6.9's `verified` rule in the opposite direction."""
+    session1 = SessionContext(
+        session_id="s7a", user_id="jordan", agent_id="A", collaborating_agents=["B"])
+    r1 = store.remember(RememberRequest(body="v1", session=session1))
+
+    session2 = SessionContext(
+        session_id="s7b", user_id="jordan", agent_id="A")   # B not named
+    store.remember(RememberRequest(
+        body="v2 with B's phrasing still present",
+        session=session2, identifier=r1.identifier, supersedes=[r1.rev]))
+
+    head = store.lookup(r1.identifier).results[0]
+    head_ids = {p.id for p in head.provenance}
+    assert "B" not in head_ids, (
+        "No auto-carry: without B in SessionContext.collaborating_agents, "
+        "B's contribution does not inherit to the new revision."
+    )
+
+
+def test_9_8_revision_can_name_carry_forward(store):
+    """r1 by {A, B}. r2 by A, SessionContext explicitly includes B because
+    B's shaping persists in r2's body. r2 has a FRESH `contributed` entry for B,
+    dated at r2's own write time (not r1's). Carry-forward is possible but
+    requires a harness decision, never automatic."""
+    session1 = SessionContext(
+        session_id="s8a", user_id="jordan", agent_id="A", collaborating_agents=["B"])
+    r1 = store.remember(RememberRequest(body="v1", session=session1))
+
+    session2 = SessionContext(
+        session_id="s8b", user_id="jordan", agent_id="A", collaborating_agents=["B"])
+    store.remember(RememberRequest(
+        body="v2 with B's wording kept",
+        session=session2, identifier=r1.identifier, supersedes=[r1.rev]))
+
+    head = store.lookup(r1.identifier).results[0]
+    old = store.lookup(r1.identifier, rev=r1.rev).results[0]
+
+    head_b = [p for p in head.provenance if p.id == "B"]
+    old_b = next(p for p in old.provenance if p.id == "B")
+    assert len(head_b) == 1
+    assert head_b[0].contribution == "contributed"
+    assert head_b[0].at != old_b.at, (
+        "r2's B entry must be a fresh contributor entry at r2's write time, "
+        "not a copy of r1's entry."
+    )
